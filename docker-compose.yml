@@ -1,0 +1,47 @@
+# Local development stack: the bot + MongoDB. Everything free, nothing exposed publicly —
+# use ngrok (see README) to give Meta an HTTPS URL for the webhook.
+#
+#   cp .env.example .env   # fill in
+#   docker compose up --build
+services:
+  app:
+    build: .
+    env_file: .env
+    environment:
+      # Inside Compose, talk to the mongo service; paths point at tools inside the image.
+      MONGODB_URI: mongodb://mongo:27017/reelbot
+      FFMPEG_PATH: /usr/bin/ffmpeg
+      FFPROBE_PATH: /usr/bin/ffprobe
+      PYTHON_PATH: /opt/pyenv/bin/python
+      YTDLP_PATH: /opt/pyenv/bin/yt-dlp
+      INSTALOADER_HELPER_PATH: /app/scripts/instaloader_helper.py
+      WATERMARK_FONT_PATH: /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+      TEMP_DIR: /app/temp
+      LOG_PRETTY: 'false'
+    ports:
+      - '127.0.0.1:3000:3000'
+    volumes:
+      - ./assets:/app/assets:ro
+      - reel-temp:/app/temp
+    depends_on:
+      mongo:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 45s
+
+  mongo:
+    image: mongo:8
+    ports:
+      - '127.0.0.1:27017:27017'
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.adminCommand("ping").ok']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  mongo-data:
+  reel-temp:

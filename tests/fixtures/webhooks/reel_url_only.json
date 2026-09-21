@@ -1,0 +1,27 @@
+{
+  "object": "instagram",
+  "entry": [
+    {
+      "id": "17841400000000001",
+      "time": 1758450000000,
+      "messaging": [
+        {
+          "sender": { "id": "1234567890123456" },
+          "recipient": { "id": "17841400000000001" },
+          "timestamp": 1758450000000,
+          "message": {
+            "mid": "mid.reel-url-only-0001",
+            "attachments": [
+              {
+                "type": "reel",
+                "payload": {
+                  "url": "https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=18099999999999999&signature=XyZ"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
