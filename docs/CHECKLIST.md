@@ -1,0 +1,53 @@
+# Implementation checklist
+
+`[x]` means implemented **and** covered by passing tests. The last line of each item names the tests.
+
+- [x] **1. Repository setup and configuration validation**
+  - TypeScript (strict, NodeNext ESM), ESLint (typed rules), Prettier, Vitest.
+  - `src/config/env.ts` validates every variable with zod. Allowlists are CSV, colour limits are enforced, and errors never echo secrets.
+  - Tests: `unit/config.test.ts`
+- [x] **2. Job model and state machine**
+  - `models/Job.ts` and `services/jobs/stateMachine.ts`: 15 explicit states, including `AWAITING_SOURCE_CONFIRMATION` and `REJECTED`.
+  - Atomic compare-and-set transitions (`jobRepository.ts`), idempotent create keyed on message ID, and codes unique among active jobs.
+  - Tests: `unit/stateMachine.test.ts`, `integration/jobRepository.test.ts` (10 concurrent PUBLISHING attempts → exactly 1 wins)
+- [x] **3. Manual REST endpoint**
+  - `/admin/jobs` (Bearer `ADMIN_API_TOKEN`): create from a Reel URL, inspect, caption, publish, cancel, cleanup.
+  - Tests: `integration/adminCleanupRecovery.test.ts`
+- [x] **4. Downloader adapters**
+  - Instaloader (Python metadata helper, anonymous), yt-dlp (config, cookies and browser profiles disabled), and direct Meta CDN.
+  - The fallback chain runs ffprobe on each file, enforces size and time limits, and cleans up partial files.
+  - SSRF guard: host allowlist, private-IP and DNS-rebinding checks, and re-validation on every redirect.
+  - Tests: `unit/downloaders.test.ts`, `unit/urlSafety.test.ts`, `unit/subprocess.test.ts`; also run live against Instagram (public, anonymous): Instaloader → yt-dlp fallback
+- [x] **5. FFmpeg processing**
+  - Pure filtergraph and argument builders: pad or crop to 9:16 without stretching, subtle `eq` colour tweak, text watermark from a file with `expansion=none`, PNG logo, safe-area placement.
+  - Output: H.264/AAC 48 kHz, `+faststart`, `-use_editlist 0`, metadata stripped, thumbnail.
+  - Output is validated, partial files are removed, and drawtext support is checked at startup.
+  - Tests: `unit/ffmpegArgs.test.ts`, `integration/ffmpeg.test.ts` (real FFmpeg, including a hostile font path)
+- [x] **6. R2 storage**
+  - S3-compatible client with R2 checksum settings, opaque UUID keys, MIME and cache headers, presigned or public URLs, prefix-guarded deletes, orphan listing.
+  - Tests: `unit/r2Storage.test.ts` plus the pipeline tests (fake S3)
+- [x] **7. Dry-run publishing**
+  - `DryRunPublisher` has no path to `media_publish`. With optional container validation it creates a real container but never publishes it.
+  - Tests: `unit/publisher.test.ts`, `integration/webhookFlow.test.ts`
+- [x] **8. Real publishing adapter**
+  - Flow: container (REELS) → persist container ID → exponential-backoff polling → `media_publish` → permalink.
+  - Handles `IN_PROGRESS`, `FINISHED`, `PUBLISHED`, `ERROR`, `EXPIRED` and timeout. Checks the publishing quota. Resolves ambiguous failures by re-checking the container.
+  - Tests: `unit/publisher.test.ts`, `integration/*` (mocked Graph API)
+- [x] **9. Webhook verification and event parsing**
+  - GET challenge check; `X-Hub-Signature-256` over the raw body, trying `META_APP_SECRET` then `INSTAGRAM_APP_SECRET`.
+  - Payload adapter handles `messaging[]` and dashboard `changes[]`, the `ig_reel`/`reel`/`share`/`ig_post`/`video`/text types, echoes, reactions, reads and deletions.
+  - Unknown payloads are logged sanitized. Deliveries are deduplicated by message ID (unique index) and the same Reel by reel ID.
+  - Tests: `unit/webhookParser.test.ts`, `integration/webhookFlow.test.ts`
+- [x] **10. DM responses and command handling**
+  - `POST` / `CANCEL` / `STATUS` / `CAPTION` / `SOURCE` / `HELP`, case-insensitive and scoped to the sender, with expiry and idempotency.
+  - Long DMs are chunked to Meta's 1000-byte limit. Real delivery status is recorded on the job, and failures are never reported as success.
+  - Each sender's messages are processed in arrival order.
+  - Tests: `unit/commands.test.ts`, `unit/messenger.test.ts`, `integration/webhookFlow.test.ts`
+- [x] **11. Cleanup tasks**
+  - In-process sweep and `npm run cleanup`: expire codes, retry failed deletions, expire abandoned failed jobs, remove orphaned temp dirs and R2 objects.
+  - Crash recovery on startup.
+  - Tests: `integration/adminCleanupRecovery.test.ts`
+- [x] **12. Tests, Docker, documentation**
+  - 229 tests (unit and integration).
+  - Docker image built and run: health endpoint, healthcheck, drawtext, Instaloader and yt-dlp inside the image all confirmed. `docker compose config` validates.
+  - README covers every manual step. `.env.example` documents every variable.

@@ -1,0 +1,6 @@
+dist
+coverage
+temp
+node_modules
+.venv
+package-lock.json

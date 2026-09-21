@@ -1,0 +1,12 @@
+node_modules
+dist
+coverage
+.venv
+temp
+.git
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+tests/fixtures/media
