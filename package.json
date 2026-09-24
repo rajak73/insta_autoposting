@@ -28,7 +28,8 @@
     "token:refresh": "tsx scripts/refresh-token.ts",
     "webhook:send-fixture": "tsx scripts/send-test-webhook.ts",
     "env:check": "tsx scripts/check-env.ts",
-    "secrets:scan": "tsx scripts/secret-scan.ts"
+    "secrets:scan": "tsx scripts/secret-scan.ts",
+    "r2:check": "tsx scripts/r2-check.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1136.0",
