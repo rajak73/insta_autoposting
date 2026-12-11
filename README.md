@@ -314,19 +314,23 @@ curl -X POST localhost:3000/admin/cleanup -H "$T"
 - **Restarts**: jobs that were mid-download or mid-FFmpeg are marked `PROCESSING_FAILED (INTERRUPTED)` and you get a DM. `PUBLISHING` jobs resume with their saved container, and a container that is already published is never published again.
 - **Logs** are structured JSON (pino). Access tokens, secrets, signed URL query strings and message text are redacted or reduced to their length. Unknown webhook payloads are logged in sanitized form.
 - **Shutdown**: SIGTERM/SIGINT stops accepting requests, waits up to `SHUTDOWN_TIMEOUT_SECONDS` for running work, then disconnects MongoDB.
+- **Delivery guarantees**: the webhook answers `200` before handling the message (Meta expects a fast reply and does not redeliver after a `200`). Each message id is claimed in `ProcessedEvent` so duplicates are ignored. If handling throws, the claim is released and you get a DM asking you to send the message again. A hard crash (kill -9, out of memory, host loss) between the `200` and the claim being handled can still lose that one message: you get no reply, so just resend it. Graceful shutdown waits for in-flight webhook work, so normal restarts don't lose messages.
+- **Rate limits** on the webhook, verification and admin routes are in-memory per instance, with a bounded table (old windows are swept; currently throttled clients are evicted last).
 - Endpoints: `GET /health`, `GET|POST /webhooks/instagram`, `GET /privacy`, `GET /data-deletion`, and `/admin/*` (optional).
 
 ## 16. Development: tests, lint, structure
 
 ```bash
 npm test               # all tests (downloads a throwaway mongod on first run)
-npm run test:unit
-npm run test:integration
+npm run test:unit      # Vitest "unit" project: no MongoDB, no FFmpeg fixtures
+npm run test:integration  # "integration" project: in-memory mongod + real FFmpeg
 npm run typecheck && npm run lint && npm run format:check
 npm run check          # all of the above
 npm run secrets:scan   # scans every committable file for secrets (prints file:line only)
 npm run build && npm start
 ```
+
+CI (`.github/workflows/ci.yml`) runs typecheck, lint, format check, secret scan, unit and integration tests, and the build on every push to `main` and every pull request.
 
 Tests never call Meta, R2 or Instagram. Graph API, S3/R2, CDN downloads and downloader subprocesses are all faked. FFmpeg tests use real FFmpeg on synthetic clips generated at test time. Set `FFMPEG_PATH`/`FFPROBE_PATH` if FFmpeg isn't on `PATH` or in `/opt/homebrew/opt/ffmpeg-full`.
 
