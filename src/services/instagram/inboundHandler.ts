@@ -19,6 +19,11 @@ export class EventDeduplicator {
       throw err;
     }
   }
+
+  /** Forget a claim so the same delivery can be processed again (used when handling failed). */
+  async release(key: string): Promise<void> {
+    await ProcessedEventModel.deleteOne({ key });
+  }
 }
 
 /**
@@ -94,11 +99,34 @@ export class InboundMessageHandler {
       );
       return 'rejected';
     }
-    if (!(await this.d.dedupe.claim(`mid:${ev.mid}`, ev.kind))) {
+    const claimKey = `mid:${ev.mid}`;
+    if (!(await this.d.dedupe.claim(claimKey, ev.kind))) {
       logger.info({ kind: ev.kind }, 'duplicate webhook delivery ignored');
       return 'duplicate';
     }
 
+    // The webhook was already acknowledged with 200 (Meta expects a fast reply), so Meta
+    // will not redeliver it. If handling fails, release the dedupe claim — so a replay of
+    // the same delivery can still be processed — and tell the sender to resend, instead
+    // of silently dropping the message. A hard crash between claim and handling can still
+    // lose a message; see README "Delivery guarantees".
+    try {
+      await this.dispatch(ev);
+    } catch (err) {
+      await this.d.dedupe.release(claimKey).catch((releaseErr: unknown) => {
+        logger.error(
+          { code: errorCode(releaseErr), msg: sanitizeText(errorMessage(releaseErr)) },
+          'failed to release dedupe claim',
+        );
+      });
+      await this.d.jobs.sendToSender(ev.senderId, Messages.handlingFailed());
+      throw err;
+    }
+    return 'handled';
+  }
+
+  private async dispatch(ev: Exclude<InboundEvent, { kind: 'ignored' }>): Promise<void> {
+    const { logger } = this.d;
     const jobs = this.d.jobs;
     switch (ev.kind) {
       case 'text': {
@@ -136,6 +164,5 @@ export class InboundMessageHandler {
         await jobs.sendToSender(ev.senderId, Messages.unsupported(ev.attachmentTypes));
         break;
     }
-    return 'handled';
   }
 }
