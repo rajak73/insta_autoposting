@@ -1,7 +1,13 @@
 import path from 'node:path';
 import type { AppConfig } from '../../config/env.js';
 import type { JobRecord, MediaInfo, SourceKind } from '../../models/Job.js';
-import { AppError, errorCode, errorMessage, StateConflictError } from '../../utils/errors.js';
+import {
+  AppError,
+  errorCode,
+  errorMessage,
+  IllegalTransitionError,
+  StateConflictError,
+} from '../../utils/errors.js';
 import { ensureJobDir, removeInside } from '../../utils/fsSafe.js';
 import { canonicalReelUrl, shortcodeFromReelVideoId } from '../../utils/instagramUrls.js';
 import type { Logger } from '../../utils/logger.js';
@@ -735,11 +741,24 @@ export class JobService {
     try {
       cancelled = await this.d.repo.transition(job.jobId, 'CANCELLED', { note: 'CANCEL command' });
     } catch (err) {
-      if (err instanceof StateConflictError && depth === 0) {
-        const latest = await this.d.repo.findByJobId(job.jobId);
-        if (latest) return this.cancel(latest, 1);
-      }
-      throw err;
+      // The job moved on between our read and the write — typically a POST won the race
+      // and the job is now PUBLISHING, which the state machine reports as an illegal
+      // transition rather than a conflict. Re-read and answer from the real state instead
+      // of letting the error escape (the sender would otherwise get no reply at all).
+      if (!(err instanceof StateConflictError || err instanceof IllegalTransitionError)) throw err;
+      const latest = await this.d.repo.findByJobId(job.jobId);
+      if (!latest) throw err;
+      if (depth === 0) return this.cancel(latest, 1);
+      this.d.logger.warn(
+        { jobId: job.jobId, state: latest.state },
+        'cancel lost a race twice; reporting current state',
+      );
+      return void (await this.notify(
+        latest,
+        latest.state === 'PUBLISHING'
+          ? Messages.cannotCancelPublishing(code)
+          : Messages.status(latest, this.now()),
+      ));
     }
     this.d.processingRunner.abort(job.jobId);
     await this.cleanupArtifacts(cancelled);

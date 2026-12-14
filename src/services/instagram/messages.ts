@@ -109,6 +109,9 @@ export const Messages = {
   unsupported: (types: string[]) =>
     `I can only process shared Reels (received: ${types.join(', ') || 'unknown'}). Share a Reel or paste its link.`,
 
+  handlingFailed: () =>
+    'Sorry, something went wrong while handling that message. Please send it again.',
+
   malformed: (verb: string) =>
     `Please include the code, e.g. ${verb} 4821. Send HELP for all commands.`,
 
