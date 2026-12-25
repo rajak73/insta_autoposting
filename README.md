@@ -247,7 +247,7 @@ Commands are case-insensitive and only work for the sender who owns the job.
 
 | Send                               | Effect                                                                                                                                                    |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| _share a Reel_ / paste a Reel link | Starts a job. Replies `Reel received. I am preparing the preview.` then `Preview ready ✅ … POST 4821 / CANCEL 4821`                                      |
+| _share a Reel_ / paste a Reel link | Starts a job. Replies `Reel received. I am preparing the preview.` then `Preview ready ✅ …` with `POST 4821` / `CANCEL 4821` buttons to tap              |
 | `POST 4821`                        | Publishes (or simulates, with `DRY_RUN=true`). Only valid from `AWAITING_CONFIRMATION`, or `PUBLISH_FAILED` when a retry is safe. Repeats are idempotent. |
 | `CANCEL 4821`                      | Cancels and deletes the R2 objects and local files. Idempotent. Not possible while publishing.                                                            |
 | `STATUS 4821`                      | Current state, source, expiry, error summary                                                                                                              |
@@ -311,7 +311,8 @@ curl -X POST localhost:3000/admin/cleanup -H "$T"
 ## 15. Operations: cleanup, logs, shutdown
 
 - **Cleanup** runs every `CLEANUP_INTERVAL_MINUTES`. It expires jobs with expired codes (deletes R2 and temp files and sends a DM), retries failed deletions, expires failed jobs older than `ABANDONED_JOB_HOURS`, and removes orphaned temp dirs and R2 objects. `npm run cleanup` runs one sweep (for cron, e.g. `0 * * * *`).
-- **Restarts**: jobs that were mid-download or mid-FFmpeg are marked `PROCESSING_FAILED (INTERRUPTED)` and you get a DM. `PUBLISHING` jobs resume with their saved container, and a container that is already published is never published again.
+- **Data deletion requests** (the `/data-deletion` page tells people to DM you): `npm run data:delete -- --username <their username>` or `-- --sender <instagram-scoped id>` deletes every job that names them, with its R2 and temp files. A job that is publishing right now, or whose files could not be deleted, is kept and counted in the report; run it again later.
+- **Restarts**: jobs that were mid-download or mid-FFmpeg are marked `PROCESSING_FAILED (INTERRUPTED)` and you get a DM; share the Reel again to start over. `PUBLISHING` jobs resume with their saved container, and a container that is already published is never published again.
 - **Logs** are structured JSON (pino). Access tokens, secrets, signed URL query strings and message text are redacted or reduced to their length. Unknown webhook payloads are logged in sanitized form.
 - **Shutdown**: SIGTERM/SIGINT stops accepting requests, waits up to `SHUTDOWN_TIMEOUT_SECONDS` for running work, then disconnects MongoDB.
 - **Delivery guarantees**: the webhook answers `200` before handling the message (Meta expects a fast reply and does not redeliver after a `200`). Each message id is claimed in `ProcessedEvent` so duplicates are ignored. If handling throws, the claim is released and you get a DM asking you to send the message again. A hard crash (kill -9, out of memory, host loss) between the `200` and the claim being handled can still lose that one message: you get no reply, so just resend it. Graceful shutdown waits for in-flight webhook work, so normal restarts don't lose messages.

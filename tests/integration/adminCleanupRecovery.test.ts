@@ -1,9 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { JobModel } from '../../src/models/Job.js';
 import { StoredTokenModel } from '../../src/models/StoredToken.js';
+import { PublishError } from '../../src/services/instagram/publisher.js';
 import { TokenProvider } from '../../src/services/instagram/tokenProvider.js';
 import { createSilentLogger } from '../../src/utils/logger.js';
 import { ALLOWED_SENDER, OTHER_SENDER } from '../helpers/config.js';
@@ -149,6 +150,45 @@ describe.skipIf(!ffmpegAvailable())('cleanup', () => {
   });
 });
 
+describe.skipIf(!ffmpegAvailable())('data deletion', () => {
+  it('deletes every job of a Reel owner with its files, and leaves other people alone', async () => {
+    const h = createHarness();
+    await h.sendWebhook(fixture('text_permalink'));
+    await h.settle();
+    const job = (await JobModel.findOne().lean())!;
+    expect(h.s3.objects.size).toBe(2);
+    await JobModel.create({
+      jobId: '99999999-8888-4777-8666-555555555555',
+      state: 'CANCELLED',
+      codeActive: false,
+      confirmationCode: '7777',
+      senderId: ALLOWED_SENDER,
+      sourceKind: 'url',
+      originalMessageId: 'mid.someone-else',
+      sourceOwnerUsername: 'someone_else',
+    });
+
+    expect(await h.c.jobs.forget({ sourceOwnerUsername: 'allowed_creator' })).toEqual({
+      deleted: 1,
+      kept: 0,
+    });
+    expect(await JobModel.findOne({ jobId: job.jobId })).toBeNull();
+    expect(h.s3.objects.size).toBe(0);
+    expect(fs.existsSync(path.join(h.tempDir, job.jobId))).toBe(false);
+    expect(await JobModel.countDocuments()).toBe(1);
+  });
+
+  it('keeps a job that is being published', async () => {
+    const h = createHarness();
+    await h.sendWebhook(fixture('text_permalink'));
+    await h.settle();
+    await JobModel.updateOne({}, { $set: { state: 'PUBLISHING' } });
+    expect(await h.c.jobs.forget({ senderId: ALLOWED_SENDER })).toEqual({ deleted: 0, kept: 1 });
+    expect(await JobModel.countDocuments()).toBe(1);
+    expect(h.s3.objects.size).toBe(2);
+  });
+});
+
 describe.skipIf(!ffmpegAvailable())('publish failures and recovery', () => {
   it('a failed container (ERROR) is reported, nothing is published, and POST can retry', async () => {
     const h = createHarness({ realPublisher: true, containerStatuses: ['ERROR'] });
@@ -170,6 +210,27 @@ describe.skipIf(!ffmpegAvailable())('publish failures and recovery', () => {
     job = (await JobModel.findOne().lean())!;
     expect(job.publishAttempts).toBe(2);
     expect(h.graph.count('POST', /\/media$/)).toBe(2); // fresh container for the retry
+  });
+
+  it('a publish that may have gone through keeps its code alive instead of expiring right away', async () => {
+    const h = createHarness();
+    await h.sendWebhook(fixture('text_permalink'));
+    await h.settle();
+    const code = codeFrom(h.messenger);
+    h.clock.advanceMinutes(50); // close to the 60-minute code expiry
+    vi.spyOn(h.c.publisher, 'publish').mockRejectedValueOnce(
+      new PublishError('PUBLISH_FAILED', 'timeout', {
+        safeToRetry: false,
+        containerUnusable: false,
+      }),
+    );
+    await h.sendWebhook(textWebhook(`POST ${code}`));
+    await h.settle();
+    expect(h.messenger.last()).toMatch(/may or may not have been published/);
+
+    h.clock.advanceMinutes(30); // past the original expiry
+    expect((await h.c.cleanup.runOnce()).expired).toBe(0);
+    expect((await JobModel.findOne().lean())!.state).toBe('PUBLISH_FAILED');
   });
 
   it('on restart, in-flight processing is failed cleanly and PUBLISHING resumes with the saved container', async () => {

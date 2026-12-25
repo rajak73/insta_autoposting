@@ -30,6 +30,9 @@ export interface TransitionOptions {
   note?: string;
 }
 
+/** The person a data-deletion request is about: the DM sender or the shared Reel's owner. */
+export type DataSubject = { senderId: string } | { sourceOwnerUsername: string };
+
 const DUPLICATE_KEY = 11000;
 const MAX_CAS_RETRIES = 5;
 
@@ -178,6 +181,14 @@ export class JobRepository {
       .limit(limit)
       .lean<JobRecord[]>()
       .exec();
+  }
+
+  async findBySubject(subject: DataSubject): Promise<JobRecord[]> {
+    return JobModel.find(subject).lean<JobRecord[]>().exec();
+  }
+
+  async delete(jobId: string): Promise<void> {
+    await JobModel.deleteOne({ jobId }).exec();
   }
 
   async listRecent(limit = 20): Promise<JobRecord[]> {
