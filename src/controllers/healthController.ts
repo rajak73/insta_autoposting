@@ -36,6 +36,7 @@ professional account by allowlisted accounts, in order to prepare and publish Re
 <ul>
 <li>Data processed: Instagram-scoped IDs of allowlisted senders, message IDs, shared Reel links and metadata, and temporary video files.</li>
 <li>Video files are stored temporarily and deleted after publishing, cancellation or expiry.</li>
+<li>Job records (sender ID, Reel link, Reel owner's username, captions and status history) are kept until a deletion request.</li>
 <li>No data is sold or shared with third parties. Messages from non-allowlisted accounts are ignored.</li>
 <li>No Instagram passwords or cookies are collected.</li>
 </ul>
@@ -49,8 +50,13 @@ export function dataDeletionPage(_req: Request, res: Response): void {
     PAGE(
       'Data Deletion',
       `<h1>Data deletion</h1>
-<p>To delete any data this tool holds about you, send a direct message to the operator's Instagram account asking for deletion.
-Job records are removed from the database and all temporary media is deleted.</p>`,
+<p>To have your data deleted, send a direct message to the operator's Instagram account asking for deletion and
+include your Instagram username.</p>
+<p>The operator then deletes every job record that names you, as the sender or as the owner of a shared Reel,
+together with its stored preview video and temporary files. Webhook delivery IDs, which hold no message content,
+expire on their own after 7 days.</p>
+<p>Reels already published on the operator's account are not stored by this tool; ask in the same message if you
+want one removed from Instagram.</p>`,
     ),
   );
 }
