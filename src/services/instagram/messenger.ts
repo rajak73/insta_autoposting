@@ -11,7 +11,12 @@ export interface SendOutcome {
 }
 
 export interface Messenger {
-  sendText(recipientId: string, text: string): Promise<SendOutcome>;
+  /** `quickReplies` become tap-to-send buttons on the last chunk; a tap sends the same text back. */
+  sendText(
+    recipientId: string,
+    text: string,
+    quickReplies?: readonly string[],
+  ): Promise<SendOutcome>;
   /** Send a video by URL (≤25 MB per Meta's Send API limits). */
   sendVideo(recipientId: string, url: string): Promise<SendOutcome>;
 }
@@ -61,15 +66,26 @@ export class InstagramMessenger implements Messenger {
     private readonly logger: Logger,
   ) {}
 
-  async sendText(recipientId: string, text: string): Promise<SendOutcome> {
+  async sendText(
+    recipientId: string,
+    text: string,
+    quickReplies: readonly string[] = [],
+  ): Promise<SendOutcome> {
     const ids: string[] = [];
-    for (const chunk of chunkMessage(text)) {
+    const chunks = chunkMessage(text);
+    for (const [i, chunk] of chunks.entries()) {
+      const message: Record<string, unknown> = { text: chunk };
+      if (quickReplies.length && i === chunks.length - 1) {
+        message.quick_replies = quickReplies.map((t) => ({
+          content_type: 'text',
+          title: t,
+          payload: t,
+        }));
+      }
       const res = await this.graph.request<{ message_id?: string }>(
         'POST',
         `${this.igUserId}/messages`,
-        {
-          json: { recipient: { id: recipientId }, message: { text: chunk } },
-        },
+        { json: { recipient: { id: recipientId }, message } },
       );
       if (res.message_id) ids.push(res.message_id);
     }

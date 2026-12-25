@@ -62,6 +62,29 @@ describe('InstagramMessenger', () => {
     });
   });
 
+  it('adds quick replies to the last chunk only, with the command as title and payload', async () => {
+    const g = fakeGraph({ [`POST ${IG}/messages`]: () => jsonResponse({ message_id: 'm' }) });
+    const graph = new GraphClient({
+      host: 'https://graph.instagram.com',
+      version: 'v24.0',
+      token: async () => 't'.repeat(30),
+      logger: createSilentLogger(),
+      fetchImpl: g.fetchImpl,
+    });
+    const long = `${'a'.repeat(600)}\n${'b'.repeat(600)}`;
+    await new InstagramMessenger(graph, IG, createSilentLogger()).sendText('1234', long, [
+      'POST 4821',
+      'CANCEL 4821',
+    ]);
+    const sent = g.calls.map((c) => (c.body as { message: Record<string, unknown> }).message);
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).not.toHaveProperty('quick_replies');
+    expect(sent[1]?.quick_replies).toEqual([
+      { content_type: 'text', title: 'POST 4821', payload: 'POST 4821' },
+      { content_type: 'text', title: 'CANCEL 4821', payload: 'CANCEL 4821' },
+    ]);
+  });
+
   it('surfaces send failures instead of pretending delivery', async () => {
     const g = fakeGraph({
       [`POST ${IG}/messages`]: () =>
