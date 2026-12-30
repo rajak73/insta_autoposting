@@ -4,7 +4,7 @@
   "private": true,
   "description": "Personal-use Instagram Reel automation: DM webhook -> authorized download -> FFmpeg -> R2 preview -> confirm -> official Content Publishing API",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": {
     "node": ">=20.12"
   },
