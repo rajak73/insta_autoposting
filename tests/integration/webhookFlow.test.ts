@@ -125,6 +125,24 @@ describe('sender and source verification', () => {
     expect(await JobModel.countDocuments()).toBe(1);
     expect(h.messenger.last()).toMatch(/already in progress/);
   });
+
+  it('re-sharing a Reel whose preparation failed starts a fresh job', async () => {
+    const h = createHarness({ env: { ALLOW_MANUAL_SOURCE_CONFIRMATION: 'true' } });
+    await h.sendWebhook(fixture('ig_reel'));
+    await h.settle();
+    const failed = (await JobModel.findOne().lean())!;
+    await JobModel.updateOne({ jobId: failed.jobId }, { $set: { state: 'PROCESSING_FAILED' } });
+
+    const again = fixture('ig_reel') as any;
+    again.entry[0].messaging[0].message.mid = 'mid.share-after-failure';
+    await h.sendWebhook(again);
+    await h.settle();
+
+    expect((await JobModel.findOne({ jobId: failed.jobId }).lean())!.state).toBe('EXPIRED');
+    const fresh = await JobModel.findOne({ originalMessageId: 'mid.share-after-failure' }).lean();
+    expect(fresh?.state).toBe('AWAITING_SOURCE_CONFIRMATION');
+    expect(h.messenger.all()).not.toMatch(/already in progress/);
+  });
 });
 
 describe.skipIf(!ffmpegAvailable())(
@@ -166,8 +184,16 @@ describe.skipIf(!ffmpegAvailable())(
       expect(dm).toContain(`POST ${job.confirmationCode}`);
       expect(dm).toContain(`CANCEL ${job.confirmationCode}`);
       expect(dm).toContain('X-Amz-Signature'); // secure presigned preview link
+      const preview = h.messenger.texts.find((t) => PREVIEW_READY.test(t.text));
+      expect(preview?.quickReplies).toEqual([
+        `POST ${job.confirmationCode}`,
+        `CANCEL ${job.confirmationCode}`,
+      ]);
 
-      await h.sendWebhook(textWebhook(`post ${job.confirmationCode}`));
+      // Tapping the POST button sends its text back, along with the payload.
+      const tap = textWebhook(`POST ${job.confirmationCode}`) as any;
+      tap.entry[0].messaging[0].message.quick_reply = { payload: `POST ${job.confirmationCode}` };
+      await h.sendWebhook(tap);
       await h.settle();
       const done = (await JobModel.findOne().lean())!;
       expect(done.state).toBe('PUBLISHED');

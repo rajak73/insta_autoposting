@@ -22,7 +22,7 @@ import type { FfmpegService } from '../video/ffmpegService.js';
 import type { ProbeResult } from '../video/ffprobe.js';
 import { renderCaption, validateCaption } from './caption.js';
 import type { Command } from './commandParser.js';
-import type { JobRepository } from './jobRepository.js';
+import type { DataSubject, JobRepository } from './jobRepository.js';
 import type { JobRunner } from './jobRunner.js';
 import { normalizeUsername, type SourceVerifier } from './sourceVerifier.js';
 import { IN_FLIGHT_STATES, isTerminal, WAITING_STATES } from './stateMachine.js';
@@ -109,9 +109,13 @@ export class JobService {
   // ---------------------------------------------------------------- DMs
 
   /** Send a DM and record the real outcome on the job. Failures are recorded, never hidden. */
-  async notify(job: Pick<JobRecord, 'jobId' | 'senderId'>, text: string): Promise<boolean> {
+  async notify(
+    job: Pick<JobRecord, 'jobId' | 'senderId'>,
+    text: string,
+    quickReplies?: readonly string[],
+  ): Promise<boolean> {
     try {
-      const out = await this.d.messenger.sendText(job.senderId, text);
+      const out = await this.d.messenger.sendText(job.senderId, text, quickReplies);
       await this.d.repo.update(job.jobId, {
         lastDm: { status: out.status, at: this.now(), error: null },
       });
@@ -154,10 +158,15 @@ export class JobService {
     input: ReelShareInput,
   ): Promise<{ job: JobRecord | null; created: boolean }> {
     const ref = this.buildRef(input);
-    const active = await this.d.repo.findActiveForReel({
+    let active = await this.d.repo.findActiveForReel({
       reelId: ref.reelId,
       shortcode: ref.shortcode,
     });
+    // A failed job only waits for the sweep; sharing the Reel again (as the DM asks) starts over.
+    if (active?.state === 'PROCESSING_FAILED' && active.originalMessageId !== input.messageId) {
+      await this.retire(active);
+      active = null;
+    }
     if (active && active.originalMessageId !== input.messageId) {
       await this.sendToSender(
         input.senderId,
@@ -541,6 +550,7 @@ export class JobService {
         ),
         dryRun: this.d.publisher.dryRun,
       }),
+      [`POST ${code}`, `CANCEL ${code}`],
     );
     if (
       this.cfg.messaging.sendPreviewAttachment &&
@@ -716,7 +726,8 @@ export class JobService {
         publishRetryable: pe.safeToRetry,
       };
       if (pe.containerUnusable) set.instagramContainerId = null;
-      if (pe.safeToRetry) set.codeExpiresAt = this.minutesFromNow(this.cfg.jobs.codeExpiryMinutes);
+      // PUBLISH_FAILED waits on the operator either way; don't let the sweep expire it right after this DM.
+      set.codeExpiresAt = this.minutesFromNow(this.cfg.jobs.codeExpiryMinutes);
       const failed = await this.d.repo.transition(jobId, 'PUBLISH_FAILED', {
         from: ['PUBLISHING'],
         set,
@@ -832,6 +843,47 @@ export class JobService {
     await this.cleanupArtifacts(expired);
     if (opts.notify !== false)
       await this.notify(expired, Messages.expired(expired.confirmationCode));
+  }
+
+  /** Expire a PROCESSING_FAILED job and delete its files. Losing a race to the sweep or a CANCEL is fine. */
+  private async retire(job: JobRecord): Promise<void> {
+    try {
+      const expired = await this.d.repo.transition(job.jobId, 'EXPIRED', {
+        from: ['PROCESSING_FAILED'],
+        note: 'superseded by a new share',
+      });
+      await this.cleanupArtifacts(expired);
+    } catch (err) {
+      if (!(err instanceof StateConflictError)) throw err;
+    }
+  }
+
+  /**
+   * Data-deletion request: delete every job of one sender or Reel owner, files first.
+   * Keeps (and counts) a job that is publishing right now or whose files could not be
+   * deleted yet, since its record holds the R2 keys; run it again later for those.
+   */
+  async forget(subject: DataSubject): Promise<{ deleted: number; kept: number }> {
+    let deleted = 0;
+    let kept = 0;
+    for (const job of await this.d.repo.findBySubject(subject)) {
+      try {
+        if (!isTerminal(job.state)) {
+          await this.d.repo.transition(job.jobId, 'CANCELLED', { note: 'data deletion request' });
+          this.d.processingRunner.abort(job.jobId);
+        }
+      } catch (err) {
+        if (!(err instanceof StateConflictError || err instanceof IllegalTransitionError))
+          throw err;
+        kept++;
+        continue;
+      }
+      if (await this.cleanupArtifacts(job)) {
+        await this.d.repo.delete(job.jobId);
+        deleted++;
+      } else kept++;
+    }
+    return { deleted, kept };
   }
 
   private async deleteRemote(job: JobRecord): Promise<void> {

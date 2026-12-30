@@ -29,16 +29,16 @@ export const ADMIN_TOKEN = 'admin-token-for-tests-0123456789';
 
 /** Records every DM instead of calling Meta. */
 export class RecordingMessenger implements Messenger {
-  readonly texts: { to: string; text: string }[] = [];
+  readonly texts: { to: string; text: string; quickReplies?: readonly string[] }[] = [];
   readonly videos: { to: string; url: string }[] = [];
   failNext = false;
 
-  sendText(to: string, text: string): Promise<SendOutcome> {
+  sendText(to: string, text: string, quickReplies?: readonly string[]): Promise<SendOutcome> {
     if (this.failNext) {
       this.failNext = false;
       return Promise.reject(new AppError('GRAPH_API_ERROR', 'simulated DM failure'));
     }
-    this.texts.push({ to, text });
+    this.texts.push({ to, text, quickReplies });
     return Promise.resolve({ status: 'sent', messageIds: [`m${this.texts.length}`] });
   }
   sendVideo(to: string, url: string): Promise<SendOutcome> {
