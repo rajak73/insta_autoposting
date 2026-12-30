@@ -1,7 +1,8 @@
 /**
  * One-shot cleanup of abandoned jobs, expired codes, orphaned temp dirs and R2 objects.
  * The server runs the same sweep every CLEANUP_INTERVAL_MINUTES; use this from cron
- * (e.g. `0 * * * * cd /app && npm run cleanup`) or after an outage.
+ * (e.g. `0 * * * * cd <checkout> && npm run cleanup`) or after an outage. The Docker image has
+ * no tsx: there, run the compiled `node dist/scripts/cleanup.js` (README section 3).
  */
 import mongoose from 'mongoose';
 import { loadConfig, loadDotEnv } from '../src/config/index.js';

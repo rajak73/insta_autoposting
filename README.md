@@ -62,6 +62,8 @@ npm run env:check                 # validates .env, ffmpeg/drawtext, python tool
 npm run dev                       # http://localhost:3000/health
 ```
 
+`npm run env:check -- --offline` runs only the local checks (`.env`, FFmpeg, Python tools) and skips MongoDB, R2 and the Instagram token.
+
 With `DRY_RUN=true` the whole flow runs, including the preview DM and `POST <code>`, but nothing is published.
 
 ## 2. macOS setup with Homebrew
@@ -101,6 +103,19 @@ curl localhost:3000/health
 
 The port is bound to `127.0.0.1`. Expose it to Meta with ngrok (next section). A logo can go in `./assets/logo.png`, which is mounted read-only; set `WATERMARK_LOGO_PATH=assets/logo.png`.
 
+The image drops dev dependencies (so there is no `tsx`) and doesn't copy `scripts/*.ts`, so the `npm run` helpers below don't work inside it. Run their compiled versions with `node` instead. Arguments go straight after the file name, with no `--`:
+
+```bash
+docker compose exec app node dist/scripts/check-env.js            # npm run env:check
+docker compose exec app node dist/scripts/cleanup.js              # npm run cleanup
+docker compose exec app node dist/scripts/delete-data.js --username <name>   # npm run data:delete
+docker compose exec app node dist/scripts/refresh-token.js        # npm run token:refresh
+docker compose exec app node dist/scripts/instagram-setup.js whoami   # npm run ig:setup
+docker compose exec app node dist/scripts/r2-check.js             # npm run r2:check
+```
+
+From cron, add `-T` (no terminal) and run it from the folder that holds `docker-compose.yml`: `cd <checkout> && docker compose exec -T app node dist/scripts/cleanup.js`.
+
 ## 4. ngrok with a stable free domain
 
 Meta needs a public HTTPS callback URL. ngrok's free plan includes **one static dev domain**, so the URL survives restarts.
@@ -138,6 +153,7 @@ R2 holds the preview MP4 and thumbnail until you publish, cancel, or the job exp
 4. `R2_BUCKET_NAME=reel-bot-previews`
 5. Recommended safety net: bucket → **Settings → Object lifecycle rules → Add rule**, prefix `reel-bot/`, _delete objects 2 days after upload_.
 6. Run `npm run env:check`; it should show "R2 bucket reachable".
+7. Optional, a full round trip: `npm run r2:check` (needs only the `R2_*` variables and FFmpeg). It uploads a small text file and a short generated MP4 under `<R2_KEY_PREFIX>/smoke/`, fetches each through a presigned URL without credentials, checks the MP4 headers Meta relies on (`Content-Type: video/mp4`, `Content-Length`, `Accept-Ranges`, `206` for a Range request), then deletes them, even on failure.
 
 Object keys look like `reel-bot/jobs/<random-uuid>/preview.mp4`. They contain no usernames or captions.
 
@@ -215,7 +231,7 @@ No Facebook Page, Facebook Login, password or cookie is involved.
 
 **Authentication style.** Meta's examples send `Authorization: Bearer <token>` for `/messages`, `/media` and `/media_publish`, and show the `access_token` query parameter for `/me`, `subscribed_apps` and `refresh_access_token`. The bot uses the Bearer header everywhere except `refresh_access_token`, which follows the documented query-parameter form. Using Bearer on the other endpoints is a compatibility inference; `npm run ig:setup -- whoami` confirms it for your app.
 
-**API version.** Instagram Platform examples use `v25.0`, while the Graph API changelog's latest is `v26.0`. `.env.example` defaults to the documented `v25.0`.
+**API version.** The code has no built-in version. Every Graph call goes to `INSTAGRAM_GRAPH_HOST/INSTAGRAM_API_VERSION/…`, and `INSTAGRAM_API_VERSION` is required. `.env.example` sets it to `v25.0`, the version Instagram Platform examples use (the Graph API changelog's latest is `v26.0`). Only `refresh_access_token` is called without a version.
 
 ## 9. Access tokens and renewal
 
@@ -227,7 +243,7 @@ No Facebook Page, Facebook Login, password or cookie is involved.
   npm run token:refresh
   ```
   The refreshed token is stored in MongoDB **encrypted with AES-256-GCM** and used from then on. `INSTAGRAM_ACCESS_TOKEN` stays as the fallback. Plaintext tokens are never written to the database or logs; logs show only a fingerprint like `IGAA…9f2c (len 190)`.
-- Set `TOKEN_AUTO_REFRESH=true` to have the server refresh weekly. You can also run `npm run token:refresh` from cron.
+- Set `TOKEN_AUTO_REFRESH=true` to have the server refresh weekly. You can also run `npm run token:refresh` from cron (with Docker Compose: `docker compose exec -T app node dist/scripts/refresh-token.js`).
 - If the token expires anyway, generate a new one in the dashboard (7.4), update `.env`, and restart. A token stored by an earlier refresh is used only while it descends from the **current** `.env` token and hasn't expired, so replacing the `.env` token always takes effect.
 - Rotate `ADMIN_API_TOKEN`, `WEBHOOK_VERIFY_TOKEN` and the R2 keys if they ever leak. Secrets live only in `.env`, which is git-ignored.
 
@@ -310,8 +326,8 @@ curl -X POST localhost:3000/admin/cleanup -H "$T"
 
 ## 15. Operations: cleanup, logs, shutdown
 
-- **Cleanup** runs every `CLEANUP_INTERVAL_MINUTES`. It expires jobs with expired codes (deletes R2 and temp files and sends a DM), retries failed deletions, expires failed jobs older than `ABANDONED_JOB_HOURS`, and removes orphaned temp dirs and R2 objects. `npm run cleanup` runs one sweep (for cron, e.g. `0 * * * *`).
-- **Data deletion requests** (the `/data-deletion` page tells people to DM you): `npm run data:delete -- --username <their username>` or `-- --sender <instagram-scoped id>` deletes every job that names them, with its R2 and temp files. A job that is publishing right now, or whose files could not be deleted, is kept and counted in the report; run it again later.
+- **Cleanup** runs every `CLEANUP_INTERVAL_MINUTES`. It expires jobs with expired codes (deletes R2 and temp files and sends a DM), retries failed deletions, expires failed jobs older than `ABANDONED_JOB_HOURS`, and removes orphaned temp dirs and R2 objects. `npm run cleanup` runs one sweep (for cron, e.g. `0 * * * *`). With Docker Compose, use `docker compose exec -T app node dist/scripts/cleanup.js` instead (section 3).
+- **Data deletion requests** (the `/data-deletion` page tells people to DM you): `npm run data:delete -- --username <their username>` or `-- --sender <instagram-scoped id>` deletes every job that names them, with its R2 and temp files. A job that is publishing right now, or whose files could not be deleted, is kept and counted in the report; run it again later. With Docker Compose: `docker compose exec app node dist/scripts/delete-data.js --username <name>` (section 3).
 - **Restarts**: jobs that were mid-download or mid-FFmpeg are marked `PROCESSING_FAILED (INTERRUPTED)` and you get a DM; share the Reel again to start over. `PUBLISHING` jobs resume with their saved container, and a container that is already published is never published again.
 - **Logs** are structured JSON (pino). Access tokens, secrets, signed URL query strings and message text are redacted or reduced to their length. Unknown webhook payloads are logged in sanitized form.
 - **Shutdown**: SIGTERM/SIGINT stops accepting requests, waits up to `SHUTDOWN_TIMEOUT_SECONDS` for running work, then disconnects MongoDB.
@@ -351,7 +367,8 @@ src/
                  jobRunner (in-process queue), sourceVerifier, commandParser, caption
     cleanup/     cleanupService
   utils/         subprocess (no shell), urlSafety (SSRF), httpDownload, redact, crypto, …
-scripts/         instaloader_helper.py, instagram-setup, refresh-token, cleanup, check-env, send-test-webhook
+scripts/         instaloader_helper.py, instagram-setup, refresh-token, cleanup, delete-data, check-env, r2-check,
+                 send-test-webhook, secret-scan
 tests/           unit/, integration/, fixtures/webhooks/*.json, helpers/
 docs/CHECKLIST.md
 ```
@@ -368,7 +385,7 @@ docs/CHECKLIST.md
 | DM replies fail (`lastDm.status: failed`)             | Token expired or missing `instagram_business_manage_messages`; the 24-hour window after your last message has passed                             |
 | `INSTALOADER_LOGIN_REQUIRED` / `YTDLP_LOGIN_REQUIRED` | Instagram refused anonymous access. The bot never logs in. Use manual source confirmation and the webhook video, or send the MP4                 |
 | `CONTAINER_ERROR` on publish                          | Meta could not fetch or accept the video: check R2 credentials, and try `DRY_RUN_VALIDATE_CONTAINER=true`                                        |
-| `PUBLISH_QUOTA_EXCEEDED`                              | Instagram's rolling 24-hour API publishing limit; try again later                                                                                |
+| `PUBLISH_QUOTA_EXCEEDED`                              | Instagram's rolling 24-hour API publishing limit; `npm run ig:setup -- limit` shows the current usage. Try again later                           |
 
 ## 18. Limitations
 
